@@ -1,150 +1,94 @@
-import { useCallback, useState, useEffect, useRef } from 'react';
+import { useCallback, useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { TransformWrapper, TransformComponent } from 'react-zoom-pan-pinch';
 import ModuleView from './components/ModuleView';
+import RadialTree from './components/RadialTree';
 import data from './data.json';
 import { 
   ZoomIn, 
   ZoomOut, 
   Maximize, 
   X, 
-  Layers, 
   Hand, 
   MousePointer2 
 } from 'lucide-react';
 
-const getZoomFactor = (text, group) => {
-  const lower = text.toLowerCase();
-  const title = group.querySelector(':scope > title')?.textContent?.trim().toLowerCase();
+const getRadialZoomFactor = (node) => {
+  if (node.tier === 'sub_entity') {
+    return 9;
+  }
 
-  if (title === 'entity' || lower.includes('aplikacij') || lower.includes('applik')) {
+  if (node.tier === 'entity') {
     return 8;
   }
 
-  if (lower.includes('modul')) {
-    return 2;
+  if (node.tier === 'module' || node.tier === 'module_group') {
+    return 4.5;
+  }
+
+  if (node.tier === 'ips') {
+    return 2.8;
   }
 
   return 1.5;
 };
 
-const SvgExplorer = () => {
-  const [currentSvg, setCurrentSvg] = useState('poslovne_funkcije_ALL.svg');
-  const [svgContent, setSvgContent] = useState('');
+const RadialExplorer = () => {
   const [selectedNode, setSelectedNode] = useState(null);
+  const [selectedName, setSelectedName] = useState(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
   const transformComponentRef = useRef(null);
-  const svgRef = useRef(null);
   const pointerStartRef = useRef(null);
   const didDragRef = useRef(false);
 
-  useEffect(() => {
-    fetch(`/${currentSvg}`)
-      .then(res => res.text())
-      .then(text => {
-        let processed = text.replace(/width="[^"]+"/, 'width="100%"');
-        processed = processed.replace(/height="[^"]+"/, 'height="100%"');
-        setSvgContent(processed);
-      });
-  }, [currentSvg]);
-
   const closePanel = useCallback(() => {
     setIsPanelOpen(false);
+    setSelectedName(null);
     if (transformComponentRef.current && typeof transformComponentRef.current.resetTransform === 'function') {
       transformComponentRef.current.resetTransform();
     }
   }, []);
 
-  const handleNodeClick = useCallback((e, text, group) => {
-    // Find matching data node
-    const findNode = (nodes, name) => {
-      for (const n of nodes) {
-        if (n.name.toLowerCase().includes(name.toLowerCase()) || name.toLowerCase().includes(n.name.toLowerCase())) {
-          return n;
-        }
-        if (n.children) {
-          const found = findNode(n.children, name);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-
-    const node = findNode([data], text) || { name: text };
+  const handleRadialNodeClick = useCallback((node, element) => {
     setSelectedNode(node);
+    setSelectedName(node.name);
     setIsPanelOpen(true);
 
-    if (transformComponentRef.current) {
+    if (transformComponentRef.current && element) {
       const { zoomToElement } = transformComponentRef.current;
-      const zoomFactor = getZoomFactor(text, group);
-      zoomToElement(group, zoomFactor, 1000, 'easeOut');
+      zoomToElement(element, getRadialZoomFactor(node), 1000, 'easeOut');
     }
   }, []);
 
-  // Event delegation for clicks inside the SVG
-  useEffect(() => {
-    if (!svgContent) return;
-    const container = svgRef.current;
-    if (!container) return;
+  const handleCanvasPointerDown = useCallback((e) => {
+    pointerStartRef.current = { x: e.clientX, y: e.clientY };
+    didDragRef.current = false;
+  }, []);
 
-    const handlePointerDown = (e) => {
-      pointerStartRef.current = { x: e.clientX, y: e.clientY };
+  const handleCanvasPointerUp = useCallback((e) => {
+    if (!pointerStartRef.current) return;
+
+    const deltaX = e.clientX - pointerStartRef.current.x;
+    const deltaY = e.clientY - pointerStartRef.current.y;
+    didDragRef.current = Math.hypot(deltaX, deltaY) > 5;
+    pointerStartRef.current = null;
+  }, []);
+
+  const handleRadialBackgroundClick = useCallback(() => {
+    if (didDragRef.current) {
       didDragRef.current = false;
-    };
+      return;
+    }
 
-    const handlePointerUp = (e) => {
-      if (!pointerStartRef.current) return;
-
-      const deltaX = e.clientX - pointerStartRef.current.x;
-      const deltaY = e.clientY - pointerStartRef.current.y;
-      didDragRef.current = Math.hypot(deltaX, deltaY) > 5;
-      pointerStartRef.current = null;
-    };
-
-    const handleClick = (e) => {
-      if (didDragRef.current) {
-        didDragRef.current = false;
-        return;
-      }
-
-      const group = e.target.closest('g');
-      if (group) {
-        e.stopPropagation();
-        const tspanText = Array.from(group.querySelectorAll('tspan'))
-          .map(t => t.textContent)
-          .join(' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        const finalText = tspanText || group.textContent.trim();
-        handleNodeClick(e, finalText, group);
-        return;
-      }
-      // Clicked on background – close panel and reset view
-      closePanel();
-    };
-
-    container.addEventListener('pointerdown', handlePointerDown);
-    container.addEventListener('pointerup', handlePointerUp);
-    container.addEventListener('click', handleClick);
-    return () => {
-      container.removeEventListener('pointerdown', handlePointerDown);
-      container.removeEventListener('pointerup', handlePointerUp);
-      container.removeEventListener('click', handleClick);
-    };
-  }, [svgContent, closePanel, handleNodeClick]);
-
-  const toggleSvg = () => {
-    setCurrentSvg(currentSvg === 'poslovne_funkcije.svg' ? 'poslovne_funkcije_ALL.svg' : 'poslovne_funkcije.svg');
-    setIsPanelOpen(false);
-  };
+    closePanel();
+  }, [closePanel]);
 
   return (
     <div className="relative w-full h-screen min-h-[-webkit-fill-available] bg-[#1a1f2c] overflow-hidden">
       
       <TransformWrapper
-        key={currentSvg}
         ref={transformComponentRef}
-        initialScale={1}
+        initialScale={1.25}
         minScale={0.1}
         maxScale={12}
         centerOnInit={true}
@@ -175,24 +119,21 @@ const SvgExplorer = () => {
               >
                 <Maximize className="w-5 h-5" />
               </button>
-              
-              <div className="w-px h-10 bg-white/10 mx-2 self-center"></div>
-
-              <button 
-                onClick={toggleSvg} 
-                className="p-3 bg-white/10 backdrop-blur-md rounded-xl border border-white/20 text-white hover:bg-white/20 transition-all shadow-xl flex items-center space-x-2 px-6"
-              >
-                <Layers className="w-5 h-5" />
-                <span className="text-sm font-medium">Promijeni prikaz</span>
-              </button>
             </div>
 
             <TransformComponent wrapperClass="!w-full !h-full" contentClass="!w-full !h-full">
-              <div 
-                ref={svgRef} 
-                className="w-full h-full cursor-grab active:cursor-grabbing svg-container"
-                dangerouslySetInnerHTML={{ __html: svgContent }}
-              />
+              <div
+                className="w-full h-full cursor-grab active:cursor-grabbing"
+                onPointerDown={handleCanvasPointerDown}
+                onPointerUp={handleCanvasPointerUp}
+                onClick={handleRadialBackgroundClick}
+              >
+                <RadialTree
+                  data={data}
+                  selectedName={selectedName}
+                  onNodeClick={handleRadialNodeClick}
+                />
+              </div>
             </TransformComponent>
           </>
         )}
@@ -227,10 +168,6 @@ const SvgExplorer = () => {
         <h1 className="text-2xl md:text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400 drop-shadow-md tracking-tight">
           PIS - Poslovni informacijski sustavi
         </h1>
-        <div className="inline-flex items-center space-x-3 px-6 py-3 bg-black/40 backdrop-blur-md border border-white/10 rounded-full text-white/80 text-sm font-medium w-fit shadow-xl">
-          <div className={`w-2 h-2 rounded-full animate-pulse ${currentSvg === 'poslovne_funkcije_ALL.svg' ? 'bg-green-400' : 'bg-blue-400'}`}></div>
-          <span>{currentSvg === 'poslovne_funkcije.svg' ? 'Krovni pregled sustava' : 'Detaljni prikaz svih funkcija'}</span>
-        </div>
       </div>
 
       {/* Manual hint & Citation */}
@@ -253,7 +190,7 @@ const SvgExplorer = () => {
 function App() {
   return (
     <div className="min-h-screen bg-[#1a1f2c] text-white">
-      <SvgExplorer />
+      <RadialExplorer />
     </div>
   );
 }

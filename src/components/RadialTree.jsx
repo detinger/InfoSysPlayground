@@ -1,0 +1,436 @@
+import { useMemo } from 'react';
+import { hierarchy, cluster } from 'd3-hierarchy';
+import { linkRadial } from 'd3-shape';
+
+const TIER_RADIUS = {
+  root: 0,
+  ips: 2100,
+  module_group: 2850,
+  module: 3800,
+  sub_module: 4600,
+  entity: 4900,
+  sub_entity: 5400,
+};
+
+const TIER_FILL = {
+  root: '#2E3440',
+  ips: '#3B4252',
+  module_group: '#5E81AC',
+  module: '#81A1C1',
+  sub_module: '#88C0D0',
+  entity: '#D8DEE9',
+  sub_entity: '#ECEFF4',
+};
+
+const TIER_RADIUS_PX = {
+  root: 900,
+  ips: 620,
+  module_group: 340,
+  module: 240,
+  sub_module: 240,
+  entity: 90,
+  sub_entity: 64,
+};
+
+const TIER_FONT_PX = {
+  root: 180,
+  ips: 140,
+  module_group: 78,
+  module: 64,
+  sub_module: 58,
+  entity: 28,
+  sub_entity: 22,
+};
+
+const TIER_TEXT_FILL = {
+  root: '#ECEFF4',
+  ips: '#ECEFF4',
+  module_group: '#ECEFF4',
+  module: '#2E3440',
+  sub_module: '#2E3440',
+  entity: '#2E3440',
+  sub_entity: '#2E3440',
+};
+
+const MODULE_GROUP_Y_OFFSET = -520;
+
+function getTier(d) {
+  if (d.data.tier === 'module' && d.depth > 2) return 'sub_module';
+  if (d.data.tier === 'entity' && d.depth > 3) return 'sub_entity';
+  if (d.data.tier) return d.data.tier;
+  return ['root', 'ips', 'module', 'entity', 'sub_entity'][d.depth] || 'entity';
+}
+
+function wrapText(text, maxChars) {
+  const words = String(text || '').split(/\s+/);
+  const lines = [];
+  let line = '';
+
+  for (const word of words) {
+    const nextLine = `${line} ${word}`.trim();
+
+    if (nextLine.length > maxChars) {
+      if (line) lines.push(line);
+      line = word;
+    } else {
+      line = nextLine;
+    }
+  }
+
+  if (line) lines.push(line);
+  return lines;
+}
+
+function cloneForLayout(node, moduleGroupName = null) {
+  const next = { ...node };
+  delete next.children;
+
+  if (moduleGroupName) {
+    next.moduleGroupName = moduleGroupName;
+  }
+
+  if (node.children?.length) {
+    next.children = node.children.map((child) => cloneForLayout(child));
+  }
+
+  return next;
+}
+
+function flattenModuleGroups(node, groups = [], parentName = null) {
+  const next = { ...node };
+  delete next.children;
+
+  if (node.children?.length) {
+    next.children = node.children.flatMap((child) => {
+      if (child.tier === 'module_group') {
+        groups.push({
+          node: child,
+          parentName: node.name,
+          childNames: (child.children || []).map((groupChild) => groupChild.name),
+        });
+
+        return (child.children || []).map((groupChild) => cloneForLayout(groupChild, child.name));
+      }
+
+      return [flattenModuleGroups(child, groups, parentName)];
+    });
+  }
+
+  return next;
+}
+
+function getPolarPoint(node) {
+  const angle = node.x - Math.PI / 2;
+  return {
+    x: node.y * Math.cos(angle),
+    y: node.y * Math.sin(angle),
+  };
+}
+
+function getModuleGroupPoint(marker) {
+  const point = getPolarPoint(marker);
+  return {
+    x: point.x,
+    y: point.y + MODULE_GROUP_Y_OFFSET,
+  };
+}
+
+function getLinePath(source, target) {
+  return `M${source.x},${source.y}L${target.x},${target.y}`;
+}
+
+function getAverageAngle(nodes) {
+  const vector = nodes.reduce(
+    (sum, node) => ({
+      x: sum.x + Math.cos(node.x),
+      y: sum.y + Math.sin(node.x),
+    }),
+    { x: 0, y: 0 },
+  );
+
+  const angle = Math.atan2(vector.y / nodes.length, vector.x / nodes.length);
+  return angle < 0 ? angle + 2 * Math.PI : angle;
+}
+
+function getFittedFontSize(lines, fontSize, radius) {
+  const longestLine = lines.reduce((longest, line) => Math.max(longest, line.length), 1);
+  const maxByWidth = (radius * 1.65) / (longestLine * 0.55);
+  const maxByHeight = (radius * 1.55) / (lines.length * 1.1);
+  return Math.min(fontSize, maxByWidth, maxByHeight);
+}
+
+function getNodeRadius(node) {
+  const tier = getTier(node);
+  return TIER_RADIUS_PX[tier] ?? 80;
+}
+
+function addSameRingSpacing(nodes, padding = 36) {
+  const nodesByRadius = new Map();
+
+  nodes.forEach((node) => {
+    if (!nodesByRadius.has(node.y)) nodesByRadius.set(node.y, []);
+    nodesByRadius.get(node.y).push(node);
+  });
+
+  nodesByRadius.forEach((ringNodes, ringRadius) => {
+    if (ringRadius === 0 || ringNodes.length < 2) return;
+
+    const sorted = [...ringNodes].sort((a, b) => a.x - b.x);
+    const positioned = sorted.map((node) => ({ node, x: node.x }));
+
+    for (let pass = 0; pass < 4; pass += 1) {
+      for (let index = 1; index < positioned.length; index += 1) {
+        const previous = positioned[index - 1];
+        const current = positioned[index];
+        const minGap = (getNodeRadius(previous.node) + getNodeRadius(current.node) + padding) / ringRadius;
+
+        if (current.x - previous.x < minGap) {
+          current.x = previous.x + minGap;
+        }
+      }
+    }
+
+    const overflow = positioned[positioned.length - 1].x - positioned[0].x - 2 * Math.PI;
+    const offset = overflow > 0 ? overflow / 2 : 0;
+
+    positioned.forEach(({ node, x }) => {
+      const nextX = (x - offset + 2 * Math.PI) % (2 * Math.PI);
+      node.x = nextX;
+    });
+  });
+}
+
+function moveNodeAwayFromNeighbor(nodes, nodeName, neighborName, angleOffset = 0.055) {
+  const node = nodes.find((candidate) => candidate.data.name === nodeName);
+  const neighbor = nodes.find((candidate) => candidate.data.name === neighborName);
+
+  if (!node || !neighbor || node.y !== neighbor.y) return;
+
+  const clockwiseDistance = (node.x - neighbor.x + 2 * Math.PI) % (2 * Math.PI);
+  const direction = clockwiseDistance > Math.PI ? -1 : 1;
+  node.x = (node.x + direction * angleOffset + 2 * Math.PI) % (2 * Math.PI);
+}
+
+function distributeTierEvenly(nodes, tierName) {
+  const tierNodes = nodes
+    .filter((node) => getTier(node) === tierName)
+    .sort((a, b) => a.x - b.x);
+
+  if (tierNodes.length < 2) return;
+
+  const startAngle = tierNodes[0].x;
+  const step = (2 * Math.PI) / tierNodes.length;
+
+  tierNodes.forEach((node, index) => {
+    node.x = (startAngle + index * step) % (2 * Math.PI);
+  });
+}
+
+export default function RadialTree({ data, onNodeClick, selectedName }) {
+  const { layout, moduleGroupMarkers } = useMemo(() => {
+    const groups = [];
+    const layoutData = flattenModuleGroups(data, groups);
+    const root = hierarchy(layoutData);
+
+    cluster()
+      .size([2 * Math.PI, 3000])
+      .separation((a, b) => (a.parent === b.parent ? 1 : 2) / Math.max(a.depth, 1))(root);
+
+    root.descendants().forEach((d) => {
+      const tier = getTier(d);
+      if (TIER_RADIUS[tier] !== undefined) d.y = TIER_RADIUS[tier];
+    });
+
+    const descendants = root.descendants();
+    addSameRingSpacing(descendants);
+    distributeTierEvenly(descendants, 'ips');
+    moveNodeAwayFromNeighbor(
+      descendants,
+      'modul upravljanja proizvodnjom',
+      'modul planiranja i pripreme proizvodnje',
+    );
+
+    const markers = groups.map((group) => {
+      const childNodes = descendants.filter((node) => node.data.moduleGroupName === group.node.name);
+      const parent = descendants.find((node) => node.data.name === group.parentName);
+      const x = childNodes.length ? getAverageAngle(childNodes) : parent?.x ?? 0;
+
+      return {
+        data: group.node,
+        parent,
+        children: childNodes,
+        x,
+        y: TIER_RADIUS.module_group,
+      };
+    });
+
+    return { layout: root, moduleGroupMarkers: markers };
+  }, [data]);
+
+  const nodes = layout.descendants();
+  const links = layout.links();
+  const linkGen = linkRadial().angle((d) => d.x).radius((d) => d.y);
+  const viewBoxSize = 7300;
+
+  return (
+    <svg
+      viewBox={`-${viewBoxSize} -${viewBoxSize} ${viewBoxSize * 2} ${viewBoxSize * 2}`}
+      width="100%"
+      height="100%"
+      style={{ display: 'block' }}
+      aria-label="Radijalni prikaz poslovnih funkcija"
+    >
+      <g>
+        {links.map((link, index) => (
+          <path
+            key={`link-${index}`}
+            d={linkGen(link)}
+            fill="none"
+            stroke="#4C566A"
+            strokeOpacity={0.45}
+            strokeWidth={2}
+          />
+        ))}
+
+        {moduleGroupMarkers.map((marker) => (
+          <g key={`group-marker-${marker.data.name}`}>
+            {marker.parent && (
+              <path
+                d={getLinePath(getPolarPoint(marker.parent), getModuleGroupPoint(marker))}
+                fill="none"
+                stroke="#B48EAD"
+                strokeDasharray="18 18"
+                strokeOpacity={0.55}
+                strokeWidth={3}
+              />
+            )}
+            {marker.children.map((child) => (
+              <path
+                key={`group-child-link-${marker.data.name}-${child.data.name}`}
+                d={getLinePath(getModuleGroupPoint(marker), getPolarPoint(child))}
+                fill="none"
+                stroke="#B48EAD"
+                strokeDasharray="10 14"
+                strokeOpacity={0.45}
+                strokeWidth={2.5}
+              />
+            ))}
+          </g>
+        ))}
+
+        {nodes.map((node) => {
+          const tier = getTier(node);
+          const { x, y } = getPolarPoint(node);
+          const radius = TIER_RADIUS_PX[tier] ?? 80;
+          const fontSize = TIER_FONT_PX[tier] ?? 14;
+          const isSelected = selectedName && node.data.name === selectedName;
+          const maxChars = Math.max(8, Math.floor((radius * 1.7) / (fontSize * 0.55)));
+          const lines = wrapText(node.data.name, maxChars);
+          const fittedFontSize = getFittedFontSize(lines, fontSize, radius);
+
+          return (
+            <g
+              key={node.data.id || node.data.name}
+              transform={`translate(${x},${y})`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onNodeClick?.(node.data, event.currentTarget);
+              }}
+              role="button"
+              aria-label={node.data.name}
+              tabIndex={0}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onNodeClick?.(node.data, event.currentTarget);
+                }
+              }}
+              style={{ cursor: 'pointer' }}
+            >
+              <circle
+                r={radius}
+                fill={TIER_FILL[tier] ?? '#ECEFF4'}
+                stroke={isSelected ? '#EBCB8B' : 'none'}
+                strokeWidth={isSelected ? 8 : 0}
+              />
+              <text
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fontFamily="Avenir, system-ui, sans-serif"
+                fontSize={fittedFontSize}
+                fill={TIER_TEXT_FILL[tier] ?? '#2E3440'}
+                style={{ pointerEvents: 'none', userSelect: 'none' }}
+              >
+                {lines.map((line, index) => (
+                  <tspan
+                    key={line + index}
+                    x="0"
+                    dy={index === 0 ? `${-(lines.length - 1) * 0.55}em` : '1.1em'}
+                  >
+                    {line}
+                  </tspan>
+                ))}
+              </text>
+            </g>
+          );
+        })}
+
+        {moduleGroupMarkers.map((marker) => {
+          const { x, y } = getModuleGroupPoint(marker);
+          const radius = TIER_RADIUS_PX.module_group;
+          const fontSize = TIER_FONT_PX.module_group;
+          const isSelected = selectedName && marker.data.name === selectedName;
+          const maxChars = Math.max(10, Math.floor((radius * 1.75) / (fontSize * 0.55)));
+          const lines = wrapText(marker.data.name, maxChars);
+          const fittedFontSize = getFittedFontSize(lines, fontSize, radius);
+
+          return (
+            <g
+              key={`module-group-${marker.data.name}`}
+              transform={`translate(${x},${y})`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onNodeClick?.(marker.data, event.currentTarget);
+              }}
+              role="button"
+              aria-label={marker.data.name}
+              tabIndex={0}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onNodeClick?.(marker.data, event.currentTarget);
+                }
+              }}
+              style={{ cursor: 'pointer' }}
+            >
+              <circle
+                r={radius}
+                fill={TIER_FILL.module_group}
+                stroke={isSelected ? '#EBCB8B' : 'none'}
+                strokeWidth={isSelected ? 8 : 0}
+              />
+              <text
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fontFamily="Avenir, system-ui, sans-serif"
+                fontSize={fittedFontSize}
+                fill={TIER_TEXT_FILL.module_group}
+                style={{ pointerEvents: 'none', userSelect: 'none' }}
+              >
+                {lines.map((line, index) => (
+                  <tspan
+                    key={line + index}
+                    x="0"
+                    dy={index === 0 ? `${-(lines.length - 1) * 0.55}em` : '1.1em'}
+                  >
+                    {line}
+                  </tspan>
+                ))}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+    </svg>
+  );
+}
