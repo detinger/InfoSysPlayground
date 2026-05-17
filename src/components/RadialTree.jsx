@@ -200,29 +200,70 @@ function addSameRingSpacing(nodes, padding = 36) {
   });
 }
 
-function moveNodeAwayFromNeighbor(nodes, nodeName, neighborName, angleOffset = 0.055) {
-  const node = nodes.find((candidate) => candidate.data.name === nodeName);
-  const neighbor = nodes.find((candidate) => candidate.data.name === neighborName);
-
-  if (!node || !neighbor || node.y !== neighbor.y) return;
-
-  const clockwiseDistance = (node.x - neighbor.x + 2 * Math.PI) % (2 * Math.PI);
-  const direction = clockwiseDistance > Math.PI ? -1 : 1;
-  node.x = (node.x + direction * angleOffset + 2 * Math.PI) % (2 * Math.PI);
+function normalizeAngle(angle) {
+  return (angle + 2 * Math.PI) % (2 * Math.PI);
 }
 
-function distributeTierEvenly(nodes, tierName) {
+function getAngleDistance(a, b) {
+  const distance = Math.abs(normalizeAngle(a) - normalizeAngle(b));
+  return Math.min(distance, 2 * Math.PI - distance);
+}
+
+function getSignedAngleDelta(from, to) {
+  return Math.atan2(Math.sin(to - from), Math.cos(to - from));
+}
+
+function distributeTierEvenly(nodes, tierName, options = {}) {
+  const { alignToParents = false } = options;
+  const tierNodes = nodes.filter((node) => getTier(node) === tierName);
+
+  tierNodes.sort((a, b) => {
+    if (!alignToParents) return a.x - b.x;
+
+    const parentDiff = (a.parent?.x ?? a.x) - (b.parent?.x ?? b.x);
+    return parentDiff || a.x - b.x;
+  });
+
+  if (tierNodes.length < 2) return;
+
+  const step = (2 * Math.PI) / tierNodes.length;
+  const startAngle = alignToParents
+    ? tierNodes.reduce(
+        (bestStart, node, index) => {
+          const candidateStart = normalizeAngle((node.parent?.x ?? node.x) - index * step);
+          const score = tierNodes.reduce((total, candidateNode, candidateIndex) => {
+            const targetAngle = candidateNode.parent?.x ?? candidateNode.x;
+            const slotAngle = candidateStart + candidateIndex * step;
+            const distance = getAngleDistance(slotAngle, targetAngle);
+            return total + distance * distance;
+          }, 0);
+
+          return score < bestStart.score ? { angle: candidateStart, score } : bestStart;
+        },
+        { angle: tierNodes[0].x, score: Infinity },
+      ).angle
+    : tierNodes[0].x;
+
+  tierNodes.forEach((node, index) => {
+    node.x = normalizeAngle(startAngle + index * step);
+  });
+}
+
+function softlyGroupTierTowardParents(nodes, tierName, strength = 0.45, maxStepRatio = 0.48) {
   const tierNodes = nodes
-    .filter((node) => getTier(node) === tierName)
+    .filter((node) => getTier(node) === tierName && node.parent)
     .sort((a, b) => a.x - b.x);
 
   if (tierNodes.length < 2) return;
 
-  const startAngle = tierNodes[0].x;
   const step = (2 * Math.PI) / tierNodes.length;
+  const maxShift = step * maxStepRatio;
 
-  tierNodes.forEach((node, index) => {
-    node.x = (startAngle + index * step) % (2 * Math.PI);
+  tierNodes.forEach((node) => {
+    const parentAngle = node.parent.x;
+    const delta = getSignedAngleDelta(node.x, parentAngle);
+    const shift = Math.max(-maxShift, Math.min(maxShift, delta * strength));
+    node.x = normalizeAngle(node.x + shift);
   });
 }
 
@@ -244,11 +285,10 @@ export default function RadialTree({ data, onNodeClick, selectedName }) {
     const descendants = root.descendants();
     addSameRingSpacing(descendants);
     distributeTierEvenly(descendants, 'ips');
-    moveNodeAwayFromNeighbor(
-      descendants,
-      'modul upravljanja proizvodnjom',
-      'modul planiranja i pripreme proizvodnje',
-    );
+    distributeTierEvenly(descendants, 'module');
+    distributeTierEvenly(descendants, 'entity', { alignToParents: true });
+    distributeTierEvenly(descendants, 'sub_entity', { alignToParents: true });
+    softlyGroupTierTowardParents(descendants, 'sub_entity');
 
     const markers = groups.map((group) => {
       const childNodes = descendants.filter((node) => node.data.moduleGroupName === group.node.name);
