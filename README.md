@@ -4,7 +4,7 @@ Information Systems Playground is an interactive learning application for explor
 
 ## Features
 
-- Full-screen radial tree of PIS systems, modules, and applications
+- Full-screen radial tree of business information systems, modules, and applications
 - Pan, wheel zoom, toolbar zoom, and reset controls
 - Click-to-focus zoom that increases by node depth
 - Drag-aware background reset behavior

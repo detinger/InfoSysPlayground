@@ -166,7 +166,7 @@ const RadialExplorer = () => {
       {/* Top Left Branding & Banner */}
       <div className="absolute top-8 left-8 z-10 pointer-events-none flex flex-col space-y-3">
         <h1 className="text-2xl md:text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400 drop-shadow-md tracking-tight">
-          PIS - Poslovni informacijski sustavi
+          Information Systems Playground
         </h1>
       </div>
 
