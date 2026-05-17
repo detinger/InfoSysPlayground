@@ -5,7 +5,7 @@ import { generateContent } from '../contentGenerator';
 import { ChevronLeft, AppWindow, FileText, Info } from 'lucide-react';
 
 const ModuleView = ({ module, onBack }) => {
-  const content = useMemo(() => generateContent(module.name), [module.name]);
+  const content = useMemo(() => generateContent(module), [module]);
 
   return (
     <motion.div 
