@@ -1,6 +1,6 @@
 # Information Systems Playground
 
-Interactive React application for exploring poslovni informacijski sustavi (PIS) through a radial D3 tree. Users can pan, zoom, click nodes, and open a contextual learning panel with descriptions, examples, case-study content, and quiz questions.
+Information Systems Playground is an interactive learning application for exploring a map of business information systems, modules, and applications. Based on a classic textbook for the course, this interactive React application allows exploring through a radial D3 tree. Users can pan, zoom, click nodes, and open a contextual learning panel with descriptions, examples, case-study content, and quiz questions.
 
 ## Features
 
