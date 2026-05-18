@@ -13,7 +13,7 @@ const TIER_RADIUS = {
 };
 
 const TIER_FILL = {
-  root: '#2E3440',
+  root: '#202632',
   ips: '#3B4252',
   module_group: '#5E81AC',
   module: '#81A1C1',
@@ -53,6 +53,9 @@ const TIER_TEXT_FILL = {
 };
 
 const MODULE_GROUP_Y_OFFSET = -520;
+const SELECTED_HIGHLIGHT = '#EBCB8B';
+const DEFAULT_LINK = '#7B88A1';
+const DEFAULT_GROUP_LINK = '#C6A0C4';
 
 function getTier(d) {
   if (d.data.tier === 'module' && d.depth > 2) return 'sub_module';
@@ -162,6 +165,25 @@ function getFittedFontSize(lines, fontSize, radius) {
 function getNodeRadius(node) {
   const tier = getTier(node);
   return TIER_RADIUS_PX[tier] ?? 80;
+}
+
+function collectDescendantNames(node, names = new Set()) {
+  if (!node) return names;
+
+  names.add(node.data.name);
+  node.children?.forEach((child) => collectDescendantNames(child, names));
+  return names;
+}
+
+function collectAncestorNames(node, names = new Set()) {
+  let current = node;
+
+  while (current) {
+    names.add(current.data.name);
+    current = current.parent;
+  }
+
+  return names;
 }
 
 function addSameRingSpacing(nodes, padding = 36) {
@@ -311,6 +333,63 @@ export default function RadialTree({ data, onNodeClick, selectedName }) {
   const links = layout.links();
   const linkGen = linkRadial().angle((d) => d.x).radius((d) => d.y);
   const viewBoxSize = 7300;
+  const highlightedNames = useMemo(() => {
+    if (!selectedName) return new Set();
+
+    const selectedNode = nodes.find((node) => node.data.name === selectedName);
+    const selectedMarker = moduleGroupMarkers.find((marker) => marker.data.name === selectedName);
+    const names = new Set();
+
+    if (selectedNode) {
+      collectAncestorNames(selectedNode, names);
+      collectDescendantNames(selectedNode, names);
+    }
+
+    if (selectedMarker) {
+      names.add(selectedMarker.data.name);
+
+      if (selectedMarker.parent) {
+        collectAncestorNames(selectedMarker.parent, names);
+      }
+
+      selectedMarker.children.forEach((child) => {
+        collectDescendantNames(child, names);
+      });
+    }
+
+    moduleGroupMarkers.forEach((marker) => {
+      const containsHighlightedChild = marker.children.some((child) =>
+        names.has(child.data.name),
+      );
+      if (containsHighlightedChild) names.add(marker.data.name);
+    });
+
+    return names;
+  }, [moduleGroupMarkers, nodes, selectedName]);
+
+  const isHighlightedLink = (sourceName, targetName) =>
+    highlightedNames.has(sourceName) && highlightedNames.has(targetName);
+
+  const getLinkStyle = (isHighlighted, width) => ({
+    stroke: isHighlighted ? SELECTED_HIGHLIGHT : DEFAULT_LINK,
+    strokeOpacity: isHighlighted ? 0.95 : 0.68,
+    strokeWidth: isHighlighted ? width + 4 : width + 1,
+  });
+
+  const getGroupLinkStyle = (isHighlighted, width) => ({
+    stroke: isHighlighted ? SELECTED_HIGHLIGHT : DEFAULT_GROUP_LINK,
+    strokeOpacity: isHighlighted ? 0.95 : width === 3 ? 0.72 : 0.64,
+    strokeWidth: isHighlighted ? width + 4 : width + 1,
+  });
+
+  const getLinkPath = (link) => {
+    if (link.source.depth !== 0) return linkGen(link);
+
+    return linkGen({
+      source: { ...link.source, x: link.target.x },
+      target: link.target,
+    });
+  };
 
   return (
     <svg
@@ -321,40 +400,60 @@ export default function RadialTree({ data, onNodeClick, selectedName }) {
       aria-label="Radijalni prikaz poslovnih funkcija"
     >
       <g>
-        {links.map((link, index) => (
-          <path
-            key={`link-${index}`}
-            d={linkGen(link)}
-            fill="none"
-            stroke="#4C566A"
-            strokeOpacity={0.45}
-            strokeWidth={2}
-          />
-        ))}
+        {links.map((link, index) => {
+          const isHighlighted = isHighlightedLink(link.source.data.name, link.target.data.name);
+          const linkStyle = getLinkStyle(isHighlighted, 2);
+
+          return (
+            <path
+              key={`link-${index}`}
+              d={getLinkPath(link)}
+              fill="none"
+              stroke={linkStyle.stroke}
+              strokeOpacity={linkStyle.strokeOpacity}
+              strokeWidth={linkStyle.strokeWidth}
+            />
+          );
+        })}
 
         {moduleGroupMarkers.map((marker) => (
           <g key={`group-marker-${marker.data.name}`}>
-            {marker.parent && (
-              <path
-                d={getLinePath(getPolarPoint(marker.parent), getModuleGroupPoint(marker))}
-                fill="none"
-                stroke="#B48EAD"
-                strokeDasharray="18 18"
-                strokeOpacity={0.55}
-                strokeWidth={3}
-              />
-            )}
-            {marker.children.map((child) => (
-              <path
-                key={`group-child-link-${marker.data.name}-${child.data.name}`}
-                d={getLinePath(getModuleGroupPoint(marker), getPolarPoint(child))}
-                fill="none"
-                stroke="#B48EAD"
-                strokeDasharray="10 14"
-                strokeOpacity={0.45}
-                strokeWidth={2.5}
-              />
-            ))}
+            {marker.parent &&
+              (() => {
+                const parentLinkStyle = getGroupLinkStyle(
+                  isHighlightedLink(marker.parent.data.name, marker.data.name),
+                  3,
+                );
+
+                return (
+                  <path
+                    d={getLinePath(getPolarPoint(marker.parent), getModuleGroupPoint(marker))}
+                    fill="none"
+                    stroke={parentLinkStyle.stroke}
+                    strokeDasharray="18 18"
+                    strokeOpacity={parentLinkStyle.strokeOpacity}
+                    strokeWidth={parentLinkStyle.strokeWidth}
+                  />
+                );
+              })()}
+            {marker.children.map((child) => {
+              const groupLinkStyle = getGroupLinkStyle(
+                isHighlightedLink(marker.data.name, child.data.name),
+                2.5,
+              );
+
+              return (
+                <path
+                  key={`group-child-link-${marker.data.name}-${child.data.name}`}
+                  d={getLinePath(getModuleGroupPoint(marker), getPolarPoint(child))}
+                  fill="none"
+                  stroke={groupLinkStyle.stroke}
+                  strokeDasharray="10 14"
+                  strokeOpacity={groupLinkStyle.strokeOpacity}
+                  strokeWidth={groupLinkStyle.strokeWidth}
+                />
+              );
+            })}
           </g>
         ))}
 
@@ -390,7 +489,7 @@ export default function RadialTree({ data, onNodeClick, selectedName }) {
               <circle
                 r={radius}
                 fill={TIER_FILL[tier] ?? '#ECEFF4'}
-                stroke={isSelected ? '#EBCB8B' : 'none'}
+                stroke={isSelected ? SELECTED_HIGHLIGHT : 'none'}
                 strokeWidth={isSelected ? 8 : 0}
               />
               <text
@@ -446,7 +545,7 @@ export default function RadialTree({ data, onNodeClick, selectedName }) {
               <circle
                 r={radius}
                 fill={TIER_FILL.module_group}
-                stroke={isSelected ? '#EBCB8B' : 'none'}
+                stroke={isSelected ? SELECTED_HIGHLIGHT : 'none'}
                 strokeWidth={isSelected ? 8 : 0}
               />
               <text
